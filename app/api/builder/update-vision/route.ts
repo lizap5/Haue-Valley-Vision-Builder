@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { guard } from "@/lib/request-guard";
+import { emailFormula, toursSearchUrl } from "@/lib/airtable-match";
 
 const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
 const TOURS_TABLE_ID   = process.env.AIRTABLE_TOURS_TABLE_ID!;
 
 export async function POST(req: NextRequest) {
+  const refused = guard(req, "update-vision", 10);
+  if (refused) return refused;
+
   try {
     const { email, vision_copy, style_name } = await req.json();
 
@@ -13,8 +18,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Find the most recent record for this email
-    const formula = encodeURIComponent(`{Email} = "${email}"`);
-    const searchUrl = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${formula}&maxRecords=1&sort[0][field]=Submitted At&sort[0][direction]=desc`;
+    const searchUrl = toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, emailFormula(String(email)));
 
     const searchRes = await fetch(searchUrl, {
       headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` },

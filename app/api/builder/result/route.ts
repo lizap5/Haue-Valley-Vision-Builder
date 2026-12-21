@@ -6,6 +6,7 @@ import {
   SIGNATURE_DRINKS, CEREMONY_LOCATIONS, labelFor,
 } from "@/lib/calculator-options";
 import { stripDashes } from "@/lib/haue-valley-voice";
+import { guard, signContent } from "@/lib/request-guard";
 
 const client = new Anthropic();
 
@@ -237,14 +238,27 @@ function fallbackVision(state: BuilderState): { heading: string; style_name: str
 }
 
 export async function POST(req: NextRequest) {
+  const refused = guard(req, "result", 10);
+  if (refused) return refused;
+
+  // Read the body once, so the fallback below can reuse it. A request body
+  // can only be read a single time.
+  const state: BuilderState = await req.json().catch(() => ({}));
+
+  // Each answer carries a token signing this copy for this couple's address,
+  // which the email route requires before it will send anything.
+  const withToken = (c: ReturnType<typeof fallbackVision>) => ({
+    ...c,
+    email_token: signContent(state.email, c),
+  });
+
   try {
-    const state: BuilderState = await req.json();
     const names = state.couple_names || "You two";
     // The style name is the couple's chosen vibe, matching the calculator exactly.
     const style_name = labelFor(VIBES, state.vibe) || "Your Haue Valley Vision";
 
     if (!process.env.ANTHROPIC_API_KEY) {
-      return NextResponse.json(fallbackVision(state));
+      return NextResponse.json(withToken(fallbackVision(state)));
     }
 
     const prompt = buildPrompt(state);
@@ -262,15 +276,14 @@ export async function POST(req: NextRequest) {
     );
     const all_inclusive_paragraph = (aiPart ?? "").trim() || fallbackVision(state).all_inclusive_paragraph;
 
-    return NextResponse.json({
+    return NextResponse.json(withToken({
       heading: `${names}, this is your Haue Valley wedding.`,
       style_name,
       vision: vision || fallbackVision(state).vision,
       all_inclusive_paragraph,
-    });
+    }));
   } catch (err) {
     console.error("Vision generation error:", err);
-    const state: BuilderState = await req.json().catch(() => ({}));
-    return NextResponse.json(fallbackVision(state));
+    return NextResponse.json(withToken(fallbackVision(state)));
   }
 }

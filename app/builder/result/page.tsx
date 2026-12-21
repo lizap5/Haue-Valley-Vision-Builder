@@ -23,6 +23,8 @@ interface ResultContent {
   style_name: string;
   vision: string;
   all_inclusive_paragraph: string;
+  // Signature from the result route; the email route sends only signed copy.
+  email_token?: string | null;
 }
 
 interface PhotoData {
@@ -254,7 +256,16 @@ export default function ResultPage() {
     fetch("/api/builder/email", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ state: s, content: visionData }),
+      body: JSON.stringify({
+        state: s,
+        content: {
+          heading: visionData.heading,
+          style_name: visionData.style_name,
+          vision: visionData.vision,
+          all_inclusive_paragraph: visionData.all_inclusive_paragraph,
+        },
+        token: visionData.email_token,
+      }),
     })
       .then((r) => r.json())
       .then((data) => setEmailStatus(data?.coupleEmailSent ? "sent" : "failed"))

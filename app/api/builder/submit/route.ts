@@ -4,6 +4,8 @@ import {
   VIBES, AISLE_FLOWERS, ARCHES, LINEN_COLORS, ACCENT_METALS,
   SIGNATURE_DRINKS, CEREMONY_LOCATIONS, labelFor,
 } from "@/lib/calculator-options";
+import { guard } from "@/lib/request-guard";
+import { emailFormula, toursSearchUrl } from "@/lib/airtable-match";
 
 const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
@@ -49,7 +51,33 @@ function drinksAnswer(state: BuilderState): string {
   return picked.join(", ");
 }
 
+// A couple can reach the Tours table twice: once when they book on Calendly
+// (which now creates a row when there is none) and once when they finish the
+// builder. Refreshing the result page also used to add a second row. Reuse
+// the couple's row in either case instead of creating another one.
+async function findReusableRow(email: string, today: string): Promise<{ id: string; keepStatus: boolean } | null> {
+  if (!email) return null;
+  const res = await fetch(toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, emailFormula(email), 5), {
+    headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` },
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  for (const r of (data.records ?? []) as { id: string; fields: Record<string, unknown> }[]) {
+    const completed = r.fields["Vision Builder Completed"] === true;
+    const submitted = r.fields["Submitted At"] as string | undefined;
+    // A row the builder has not filled yet (made from a Calendly booking):
+    // fill it, but leave its tour status alone, since it may be Scheduled.
+    if (!completed) return { id: r.id, keepStatus: true };
+    // The same couple finishing again today is a refresh or a double tap.
+    if (submitted === today) return { id: r.id, keepStatus: true };
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
+  const refused = guard(req, "submit", 10);
+  if (refused) return refused;
+
   try {
     if (!AIRTABLE_API_KEY || !AIRTABLE_BASE_ID || !TOURS_TABLE_ID) {
       return NextResponse.json({ ok: false, error: "Missing Airtable config" });
@@ -91,10 +119,16 @@ export async function POST(req: NextRequest) {
       Object.entries(fields).filter(([, v]) => v !== "" && v !== null && v !== undefined)
     );
 
+    const today = fields["Submitted At"] as string;
+    const existing = await findReusableRow(state.email ?? "", today).catch(() => null);
+    if (existing?.keepStatus) delete cleanFields["Tour Status"];
+
     const res = await fetch(
-      `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}`,
+      existing
+        ? `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}/${existing.id}`
+        : `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}`,
       {
-        method: "POST",
+        method: existing ? "PATCH" : "POST",
         headers: {
           Authorization: `Bearer ${AIRTABLE_API_KEY}`,
           "Content-Type": "application/json",
@@ -106,11 +140,11 @@ export async function POST(req: NextRequest) {
     if (!res.ok) {
       const err = await res.text();
       console.error("Airtable Tours write error:", err);
-      return NextResponse.json({ ok: false, error: err }, { status: 502 });
+      return NextResponse.json({ ok: false, error: "Airtable write failed" }, { status: 502 });
     }
 
     const data = await res.json();
-    return NextResponse.json({ ok: true, id: data.id });
+    return NextResponse.json({ ok: true, id: data.id, updated: Boolean(existing) });
   } catch (err) {
     console.error("Submit error:", err);
     return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });

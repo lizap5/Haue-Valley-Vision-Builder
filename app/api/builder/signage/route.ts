@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { BuilderState } from "@/lib/builder-state";
 import { signagePalette, signageArtPrompt } from "@/lib/signage-style";
+import { guard } from "@/lib/request-guard";
 
 export const maxDuration = 60;
 
@@ -51,6 +52,10 @@ async function generate(
 }
 
 export async function POST(req: NextRequest) {
+  // Two image generations per call, so this is the most expensive route.
+  const refused = guard(req, "signage", 6);
+  if (refused) return refused;
+
   try {
     const state: BuilderState = await req.json();
     // A couple who asked for no alcohol gets no cocktail, generated or

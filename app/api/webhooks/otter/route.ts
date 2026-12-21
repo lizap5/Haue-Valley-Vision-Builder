@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { HAUE_VALLEY_VOICE_GUIDE, stripDashes } from "@/lib/haue-valley-voice";
+import { emailFormula, nameFormula, toursSearchUrl } from "@/lib/airtable-match";
 
 const AIRTABLE_API_KEY        = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID        = process.env.AIRTABLE_BASE_ID!;
@@ -125,8 +126,7 @@ interface ToursRecord {
 }
 
 async function findToursByEmail(email: string): Promise<ToursRecord | null> {
-  const formula = encodeURIComponent(`{Email} = "${email}"`);
-  const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${formula}&maxRecords=1&sort[0][field]=Submitted At&sort[0][direction]=desc`;
+  const url = toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, emailFormula(email));
   const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` } });
   if (!res.ok) return null;
   const data = await res.json();
@@ -134,8 +134,7 @@ async function findToursByEmail(email: string): Promise<ToursRecord | null> {
 }
 
 async function findToursByName(name: string): Promise<ToursRecord | null> {
-  const formula = encodeURIComponent(`FIND(LOWER("${name.toLowerCase()}"), LOWER({Couple Names})) > 0`);
-  const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${formula}&maxRecords=1&sort[0][field]=Submitted At&sort[0][direction]=desc`;
+  const url = toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, nameFormula(name));
   const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` } });
   if (!res.ok) return null;
   const data = await res.json();

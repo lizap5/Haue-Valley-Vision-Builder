@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { emailFormula, nameFormula, toursSearchUrl } from "@/lib/airtable-match";
 
 const AIRTABLE_API_KEY      = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID      = process.env.AIRTABLE_BASE_ID!;
@@ -67,21 +68,38 @@ interface ToursRecord {
 }
 
 async function findToursByEmail(email: string): Promise<ToursRecord | null> {
-  const formula = encodeURIComponent(`{Email} = "${email}"`);
-  const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${formula}&maxRecords=1&sort[0][field]=Submitted At&sort[0][direction]=desc`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` } });
+  const res = await fetch(toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, emailFormula(email)), {
+    headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` },
+  });
   if (!res.ok) return null;
   const data = await res.json();
   return data.records?.[0] ?? null;
 }
 
 async function findToursByName(name: string): Promise<ToursRecord | null> {
-  const formula = encodeURIComponent(`FIND(LOWER("${name.toLowerCase()}"), LOWER({Couple Names})) > 0`);
-  const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${formula}&maxRecords=1&sort[0][field]=Submitted At&sort[0][direction]=desc`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` } });
+  const res = await fetch(toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, nameFormula(name)), {
+    headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` },
+  });
   if (!res.ok) return null;
   const data = await res.json();
   return data.records?.[0] ?? null;
+}
+
+// How far along a booking is. Rock Paper Coin events do not arrive in a
+// fixed order: an invoice usually follows the signed contract, and each
+// later invoice fires again. Writing every event's status as it came meant a
+// booked couple flipped back to "Invoice Sent" when their invoice went out,
+// which hid them from booked counts on the dashboard and could let the
+// cold-lead emails treat them as unbooked. Status now only moves forward.
+const STATUS_RANK: Record<string, number> = {
+  "Contract Out": 1,
+  "Invoice Sent": 1,
+  "Booked":       2,
+  "Deposit Paid": 3,
+};
+
+function rankOf(status: unknown): number {
+  return typeof status === "string" ? STATUS_RANK[status] ?? 0 : 0;
 }
 
 async function updateToursRecord(recordId: string, fields: Record<string, unknown>): Promise<void> {
@@ -142,9 +160,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, matched: false, event: kind });
     }
 
-    const fields: Record<string, unknown> = {
-      "Booking Status": newStatus,
-    };
+    const current = tourRecord.fields["Booking Status"];
+    const fields: Record<string, unknown> = {};
+    if (rankOf(newStatus) >= rankOf(current)) fields["Booking Status"] = newStatus;
     if (payload.document_url)  fields["RPC Document URL"] = payload.document_url;
     if (payload.document_name) fields["RPC Document Name"] = payload.document_name;
     if (payload.wedding_date)  fields["Wedding Date"] = payload.wedding_date;
@@ -154,18 +172,19 @@ export async function POST(req: NextRequest) {
       fields["Last Payment Amount"] = payload.amount;
     }
 
-    await updateToursRecord(tourRecord.id, fields);
-    console.log(`RPC webhook: ${kind} → set ${tourRecord.id} to "${newStatus}"`);
+    if (Object.keys(fields).length) await updateToursRecord(tourRecord.id, fields);
+    const finalStatus = (fields["Booking Status"] as string | undefined) ?? current;
+    console.log(`RPC webhook: ${kind} on ${tourRecord.id}; status now "${finalStatus}"`);
 
     return NextResponse.json({
       ok: true,
       matched: true,
       recordId: tourRecord.id,
       event: kind,
-      status: newStatus,
+      status: finalStatus,
     });
   } catch (err) {
     console.error("RPC webhook processing error:", err);
-    return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });
+    return NextResponse.json({ ok: false, error: "Webhook failed" }, { status: 500 });
   }
 }
