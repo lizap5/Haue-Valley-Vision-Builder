@@ -218,6 +218,7 @@ export const TAG_PROMPT = `You are tagging a wedding venue photo for Haue Valley
 
 Return a JSON object with exactly these keys (arrays may be empty when nothing clearly applies — do not guess):
 
+- is_venue_photo: true if this is a photograph or a realistic image of a wedding, the venue, its spaces, decor, flowers, food or drinks. Realistic AI-generated images and screenshots of such images count as true. A sign made to be displayed at a wedding (a bar sign, drink menu, welcome sign or seating chart) also counts as true, whether photographed or a flat design file, even though it has words on it. false only if it is a designed graphic with prominent words or labels on it (a style card, a captioned mood-board tile, a logo, a flyer, a price sheet), a screenshot of an app or web page, a plain color or fabric swatch, or a chart. When is_venue_photo is false, return empty arrays for every other key.
 - vibe_tags: which of these aesthetics the photo clearly fits (0-3 of): "Garden Party" (soft pastel florals, daylight, playful garden feel), "Timeless Estate" (black & white, classic, formal), "European Summer" (white/yellow, citrus, crisp linen, Mediterranean feel), "Moody Romance" (dark tones, candlelight, deep florals), "Colorful Celebration" (bold saturated multicolor, joyful), "Something Blue" (blue tones throughout), "Elevated Western" (pampas, dried grasses, warm neutrals, refined rustic), "Editorial Romance" (clean white, candles, glass, minimal high-fashion feel)
 - space_tags: where at the venue this is, using ONLY these existing options (0-3 of): "Ceremony Area - Stone Wall", "Ceremony Area - Forest View", "Ceremony - Indoor", "Ceremony Outdoor", "Fireplace Indoor", "Reception", "Head Table", "Dance Floor", "Bar Area", "Bar Sign" (a printed sign listing drink names), "Detail Shot", "Florals", "Exterior", "Bridal Suite", "Grooms Room", "Forest", "Field", "Grassy Hillside", "Waterfall", "Bridge", "Gates", "Silo", "Ivy Wall", "Ruins", "Rocks", "Cabin", "With Cows", "Other"
 - setting_tags: exactly one of "Indoor" or "Outdoor", based on where the photo was taken
@@ -280,10 +281,42 @@ export async function tagImage(url: string): Promise<Record<string, string[] | s
       ],
     }],
   });
-  const raw = (message.content[0] as { type: string; text: string }).text
-    .trim()
-    .replace(/^```json\n?|```$/g, "");
-  return JSON.parse(raw);
+  // Read the JSON object out of the reply even when the model wraps it in a
+  // code fence or adds a sentence, rather than failing the photo outright.
+  const raw = (message.content[0] as { type: string; text: string }).text;
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start === -1 || end <= start) throw new Error("Tagger reply had no JSON object");
+  return JSON.parse(raw.slice(start, end + 1));
+}
+
+// Notes the tagger leaves on a photo in the Images table's Notes column.
+// Staff can read them in Airtable, and clearing the note makes the tagger look
+// at the photo again on its next run.
+export const NOTES_FIELD = "Notes";
+export const NOT_A_PHOTO_NOTE =
+  "Auto-check: not a venue photo (a graphic with words, a screenshot or a swatch), so it is hidden from vision boards. Clear this note to have it checked again.";
+export const FAILED_ONCE_NOTE = "Auto-check: tagging failed once; it will be tried again on the next run.";
+export const FAILED_NOTE =
+  "Auto-check: this photo could not be tagged after two tries. Check the file, then clear this note to try again.";
+
+export function autoNoteOf(record: AirtableRecord): string {
+  const v = record.fields[NOTES_FIELD];
+  return typeof v === "string" && v.startsWith("Auto-check:") ? v.split("\n\n")[0] : "";
+}
+
+export function isHiddenFromBoards(record: AirtableRecord): boolean {
+  return autoNoteOf(record).startsWith("Auto-check: not a venue photo");
+}
+
+// Puts the tagger's note in Notes without losing anything a person wrote there.
+export function notesWith(record: AirtableRecord, note: string): string {
+  const v = record.fields[NOTES_FIELD];
+  const existing = typeof v === "string" ? v : "";
+  const human = existing.startsWith("Auto-check:")
+    ? existing.split("\n\n").slice(1).join("\n\n")
+    : existing;
+  return human ? `${note}\n\n${human}` : note;
 }
 
 // Builds the Airtable field patch for one record's tags.

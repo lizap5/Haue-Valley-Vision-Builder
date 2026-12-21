@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { BuilderState } from "@/lib/builder-state";
 import { SIGNATURE_DRINKS, AISLE_FLOWERS, ARCHES, labelFor } from "@/lib/calculator-options";
 import { alertStaff } from "@/lib/alert";
+import { isHiddenFromBoards } from "@/lib/image-tagging";
 
 const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
@@ -373,7 +374,9 @@ export async function POST(req: NextRequest) {
 
     const allRecords = await fetchAllRecords();
 
-    const withUrl = allRecords.filter((r) => getImageUrl(r));
+    // Images the tagger flagged as graphics, screenshots or swatches stay in
+    // the library but never reach a couple's board.
+    const withUrl = allRecords.filter((r) => getImageUrl(r) && !isHiddenFromBoards(r));
 
     // --- Bar signs: match the couple's chosen drinks against Drinks Tags ---
     const drinkLabels = state.alcohol_opt_out === true

@@ -3,6 +3,7 @@ import {
   fetchAllRecords, presentFieldsOf, resolveFieldName, imageUrlOf,
   tagImage, buildTagFields, patchRecords,
   isAdminAuthorized, unauthorizedReason,
+  NOTES_FIELD, NOT_A_PHOTO_NOTE, FAILED_ONCE_NOTE, FAILED_NOTE, autoNoteOf, notesWith,
 } from "@/lib/image-tagging";
 import { alertStaff } from "@/lib/alert";
 
@@ -44,11 +45,16 @@ export async function GET(req: NextRequest) {
       resolveFieldName("setting_tags", present),
       resolveFieldName("vibe_tags", present),
     ];
+    // A photo the tagger already set aside (not a venue photo, or failed
+    // twice) also counts as seen, so it is not retried on every run. Clearing
+    // its note in Airtable puts it back in the queue.
     const alreadyTagged = (r: { fields: Record<string, unknown> }) =>
       markerColumns.some((col) => {
         const v = r.fields[col];
         return Array.isArray(v) ? v.length > 0 : Boolean(v);
-      });
+      }) ||
+      autoNoteOf(r as Parameters<typeof autoNoteOf>[0]).startsWith("Auto-check: not a venue photo") ||
+      autoNoteOf(r as Parameters<typeof autoNoteOf>[0]) === FAILED_NOTE;
 
     const withImages = records.filter((r) => imageUrlOf(r));
     // With overwrite, everything is fair game again.
@@ -74,6 +80,8 @@ export async function GET(req: NextRequest) {
       error?: string;
     }[] = [];
     const updates: { id: string; fields: Record<string, unknown> }[] = [];
+    const hidden: string[] = [];
+    const failedForGood: string[] = [];
 
     let stoppedEarly = false;
     for (const record of batch) {
@@ -84,7 +92,23 @@ export async function GET(req: NextRequest) {
       const name = (record.fields["Image Name"] as string) ?? record.id;
       try {
         const tags = await tagImage(imageUrlOf(record)!);
+
+        // Graphics with words, screenshots and swatches stay in the library
+        // but are kept off couples' boards. This is how a style card reading
+        // "Organic Minimal" once reached a board.
+        if ((tags as Record<string, unknown>).is_venue_photo === false) {
+          results.push({ name, willWrite: { [NOTES_FIELD]: "not a venue photo" } });
+          hidden.push(name);
+          updates.push({ id: record.id, fields: { [NOTES_FIELD]: notesWith(record, NOT_A_PHOTO_NOTE) } });
+          continue;
+        }
+
         const { fields, dropped, skipped } = buildTagFields(record, tags, present, preserveExisting);
+        // A photo that failed once and now worked loses its note.
+        if (autoNoteOf(record) === FAILED_ONCE_NOTE) {
+          const v = record.fields[NOTES_FIELD];
+          fields[NOTES_FIELD] = typeof v === "string" ? v.split("\n\n").slice(1).join("\n\n") : "";
+        }
         // Report exactly what would be written, not the raw model output, so a
         // dry run actually verifies the outcome.
         results.push({
@@ -96,6 +120,16 @@ export async function GET(req: NextRequest) {
         if (Object.keys(fields).length) updates.push({ id: record.id, fields });
       } catch (err) {
         results.push({ name, error: String(err).slice(0, 200) });
+        // One retry on the next run, then it is set aside with a note and the
+        // team is told, instead of failing quietly every week forever.
+        const gaveUp = autoNoteOf(record) === FAILED_ONCE_NOTE;
+        if (gaveUp) failedForGood.push(name);
+        if (!dry) {
+          updates.push({
+            id: record.id,
+            fields: { [NOTES_FIELD]: notesWith(record, gaveUp ? FAILED_NOTE : FAILED_ONCE_NOTE) },
+          });
+        }
       }
     }
 
@@ -109,6 +143,11 @@ export async function GET(req: NextRequest) {
     const succeeded = results.filter((r) => !r.error).length;
     const MIN_BATCH_TO_DIAGNOSE = 3;
     if (results.length >= MIN_BATCH_TO_DIAGNOSE && succeeded === 0) {
+      alertStaff({
+        title: "The photo tagger could not read any photos this run",
+        action: "Every photo in this run failed, which usually means the image files or the tagging service are unreachable. New photos will not be tagged until this is fixed. Let Empower Your AI know.",
+        details: { "First error": results[0]?.error },
+      });
       return NextResponse.json({
         ok: false,
         problem: `All ${results.length} images in this batch failed to process.`,
@@ -134,6 +173,23 @@ export async function GET(req: NextRequest) {
     }
 
     const written = updates.length ? await patchRecords(updates) : { ok: 0, failed: 0, errors: [] };
+
+    if (hidden.length || failedForGood.length || written.failed) {
+      alertStaff({
+        title: "The photo tagger set some photos aside",
+        action: [
+          hidden.length && `${hidden.length} image(s) look like graphics, screenshots or swatches, so they are hidden from vision boards. If one is a real venue photo, clear its note in the Images table.`,
+          failedForGood.length && `${failedForGood.length} photo(s) could not be tagged after two tries. Check the file in Drive, then clear the note in the Images table to retry.`,
+          written.failed && `${written.failed} update(s) could not be saved to Airtable.`,
+        ].filter(Boolean).join(" "),
+        details: {
+          "Hidden from boards": hidden.join(", "),
+          "Could not tag": failedForGood.join(", "),
+          "Save errors": written.errors.slice(0, 2).join(" | "),
+        },
+        key: [...hidden, ...failedForGood].join(","),
+      });
+    }
     const remaining = pending.length - written.ok;
 
     return NextResponse.json({

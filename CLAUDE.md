@@ -75,7 +75,7 @@ folder, since the Zap would otherwise recreate them.
 
 ### Scheduled runs
 
-`vercel.json` runs both routes **weekly on Monday, backfill at 08:00 UTC and
+`vercel.json` runs both routes **daily, backfill at 08:00 UTC and
 tagging at 10:00 UTC**, so images added to Airtable get picked up without
 anyone opening a URL. Caveats:
 
@@ -91,8 +91,8 @@ anyone opening a URL. Caveats:
   Vercel or the scheduled calls return 401. `ADMIN_TOKEN` still works for
   URLs pasted by hand. Add the variable, **then redeploy Production** — env
   vars are snapshotted at build time.
-- Each run is bounded: 50 previews and **12 tagged images**. A weekly schedule
-  therefore clears about 12 new photos a week. After a bulk upload, run the
+- Each run is bounded: 50 previews and **12 tagged images**. A daily schedule
+  therefore clears about 12 new photos a day. After a bulk upload, run the
   `tag-images` URL by hand a few times rather than waiting weeks for the
   schedule to catch up.
 
@@ -124,7 +124,7 @@ Both routes only ever fill blanks, so a duplicated or missed run is harmless:
   work: it is legitimately empty for a photo matching no vibe, so such records
   would be re-tagged every single week and quietly burn vision calls forever.
 
-A missed run simply means the work waits until the following Monday.
+A missed run simply means the work waits until the next day.
 
 ### Drive ingestion
 
@@ -215,3 +215,14 @@ Linen colors are **not** images. `LINEN_COLORS` in `lib/calculator-options.ts`
 carries 17 hex values matching the venue's color card, rendered as CSS swatches.
 The hexes were sampled by eye from a screenshot of that card, not from supplier
 specs, so they are close but not colorimetric.
+
+## Photo check and tagger notes
+
+The tagger asks whether each image is a real venue photo. Designed graphics
+with words on them, app screenshots and swatches get an "Auto-check: not a
+venue photo" note in the Images table's Notes column and are left out of
+couples' boards by `/api/builder/photos`. Signs made to be displayed (bar
+signs, menus, welcome signs, seating charts) count as photos. A photo that
+fails to tag gets a "failed once" note, then a "could not be tagged" note on
+the second failure, which stops retries. Clearing a note puts the photo back
+in the queue. Set-aside photos and repeated failures send a staff alert.
