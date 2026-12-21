@@ -4,6 +4,7 @@ import {
   tagImage, buildTagFields, patchRecords,
   isAdminAuthorized, unauthorizedReason,
 } from "@/lib/image-tagging";
+import { alertStaff } from "@/lib/alert";
 
 export const maxDuration = 60;
 
@@ -155,6 +156,11 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     console.error("tag-images error:", err);
+    alertStaff({
+      title: "The weekly photo tagging job failed",
+      action: "New photos in the library may be missing tags, so the builder cannot match them to couples. Let Empower Your AI know.",
+      details: { Error: String(err).slice(0, 300) },
+    });
     return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });
   }
 }

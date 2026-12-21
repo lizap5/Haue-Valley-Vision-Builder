@@ -3,6 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from "crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { HAUE_VALLEY_VOICE_GUIDE, stripDashes } from "@/lib/haue-valley-voice";
 import { emailFormula, formulaString, toursSearchUrl } from "@/lib/airtable-match";
+import { alertStaff } from "@/lib/alert";
 
 const AIRTABLE_API_KEY        = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID        = process.env.AIRTABLE_BASE_ID!;
@@ -213,6 +214,12 @@ async function updateToursRecord(recordId: string, fields: Record<string, unknow
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error(`Otter webhook: Tours update failed for ${recordId}:`, body);
+    alertStaff({
+      title: "Tour notes from Otter were not saved to Airtable",
+      action: "A tour was recorded, but its notes did not reach the couple's Tours row. The follow-up draft in Email Drafts holds the summary.",
+      details: { "Airtable record": recordId, Error: body.slice(0, 300) },
+      key: recordId,
+    });
   }
 }
 
@@ -231,6 +238,17 @@ async function createEmailDraft(fields: Record<string, unknown>): Promise<void> 
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error("Otter webhook: email draft create failed:", body);
+    alertStaff({
+      title: "An Otter follow-up draft was not saved",
+      action: "A tour was recorded, but its follow-up draft did not reach Email Drafts. The tour notes below are all that was kept, so write the follow-up by hand.",
+      details: {
+        Couple: fields["Couple Names"] as string,
+        Email: fields["To Email"] as string,
+        Notes: fields["Reviewer Notes"] as string,
+        Error: body.slice(0, 300),
+      },
+      key: String(fields["To Email"] ?? fields["Couple Names"] ?? ""),
+    });
   }
 }
 
@@ -559,6 +577,12 @@ export async function POST(req: NextRequest) {
       console.log(`Otter webhook: updated Tours record ${tourRecord.id} (matched by ${matchedBy})`);
     } else {
       console.warn(`Otter webhook: no tour matched recording ${ref}; saving it for staff to match`);
+      alertStaff({
+        title: "A tour recording needs to be matched to a couple",
+        action: "Otter recorded a tour that did not match any scheduled tour. Its notes and follow-up draft are in Email Drafts, marked Needs Matching.",
+        details: { "Names heard": insights.couple_names_mentioned, Summary: insights.summary, Transcript: data.url },
+        key: ref,
+      });
     }
 
     // ── Follow-up draft ───────────────────────────────────────────────────
@@ -609,6 +633,11 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error("Otter webhook processing error:", err);
+    alertStaff({
+      title: "A tour recording could not be processed",
+      action: "A recording from Otter failed before its notes were saved. Open the transcript in Otter and add the notes by hand.",
+      details: { Title: data.title, Transcript: data.url, Error: String(err).slice(0, 300) },
+    });
     return NextResponse.json({ ok: false, error: "Webhook failed" }, { status: 500 });
   }
 }

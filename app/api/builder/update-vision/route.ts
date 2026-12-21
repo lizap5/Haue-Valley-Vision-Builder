@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { guard } from "@/lib/request-guard";
 import { emailFormula, toursSearchUrl } from "@/lib/airtable-match";
+import { alertStaff } from "@/lib/alert";
 
 const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
@@ -58,6 +59,12 @@ export async function POST(req: NextRequest) {
     if (!patchRes.ok) {
       const err = await patchRes.text();
       console.error("Vision copy update error:", err);
+      alertStaff({
+        title: "A couple's vision copy was not saved to Airtable",
+        action: "The tour display will show this couple without their vision text. The copy is in the couple's vision email.",
+        details: { Email: String(email), Error: err.slice(0, 300) },
+        key: String(email),
+      });
       return NextResponse.json({ ok: false, error: err }, { status: 502 });
     }
 

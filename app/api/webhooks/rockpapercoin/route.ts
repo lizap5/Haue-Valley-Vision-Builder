@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { emailFormula, nameFormula, toursSearchUrl } from "@/lib/airtable-match";
+import { alertStaff } from "@/lib/alert";
 
 const AIRTABLE_API_KEY      = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID      = process.env.AIRTABLE_BASE_ID!;
@@ -117,6 +118,12 @@ async function updateToursRecord(recordId: string, fields: Record<string, unknow
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error(`RPC webhook: Tours update failed for ${recordId}:`, body);
+    alertStaff({
+      title: "A Rock Paper Coin update was not saved to Airtable",
+      action: "A contract or payment change did not reach the couple's Tours row. Update their booking status in Airtable by hand.",
+      details: { "Airtable record": recordId, Change: JSON.stringify(fields), Error: body.slice(0, 300) },
+      key: recordId,
+    });
   }
 }
 
@@ -157,6 +164,12 @@ export async function POST(req: NextRequest) {
 
     if (!tourRecord) {
       console.warn(`RPC webhook: no Tours record found for ${payload.couple_email || payload.couple_names || "unknown"}`);
+      alertStaff({
+        title: "A Rock Paper Coin update matched no couple in Airtable",
+        action: "A contract or payment came in for a couple with no Tours row under that email. Find or add the couple and set their booking status by hand, so follow-up emails stop for them.",
+        details: { Event: kind, Couple: payload.couple_names, Email: payload.couple_email, Document: payload.document_name, Amount: payload.amount },
+        key: payload.couple_email || payload.couple_names,
+      });
       return NextResponse.json({ ok: true, matched: false, event: kind });
     }
 
@@ -185,6 +198,11 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error("RPC webhook processing error:", err);
+    alertStaff({
+      title: "A Rock Paper Coin update could not be processed",
+      action: "A contract or payment change may be missing from Airtable. Check recent activity in Rock Paper Coin against the Tours table.",
+      details: { Error: String(err).slice(0, 300) },
+    });
     return NextResponse.json({ ok: false, error: "Webhook failed" }, { status: 500 });
   }
 }

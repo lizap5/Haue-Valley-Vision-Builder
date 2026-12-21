@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { BuilderState } from "@/lib/builder-state";
 import { buildVisionEmail, buildStaffNotificationEmail } from "@/lib/email-template";
 import { guard, overLimit, verifyContent } from "@/lib/request-guard";
+import { alertStaff } from "@/lib/alert";
 
 interface EmailPayload {
   state: BuilderState;
@@ -121,6 +122,22 @@ export async function POST(req: NextRequest) {
 
     if (coupleError) console.error("Couple email error:", coupleError);
     if (staffError)  console.error("Staff email error:",  staffError);
+    if (coupleError || staffError) {
+      alertStaff({
+        title: "A Vision Builder email did not send",
+        action: coupleError
+          ? "The couple did not get their vision email. Their answers are in the Tours table; you can send them a note by hand."
+          : "The staff copy of a new submission did not send. The couple's answers are in the Tours table.",
+        details: {
+          Couple: rawNames,
+          Email: to,
+          "Couple email": coupleError ? "not sent" : "sent",
+          "Staff email": staffError ? "not sent" : "sent",
+          Error: String((coupleError as { message?: string })?.message ?? (staffError as { message?: string })?.message ?? "").slice(0, 300),
+        },
+        key: to,
+      });
+    }
 
     return NextResponse.json({
       ok: !coupleError,

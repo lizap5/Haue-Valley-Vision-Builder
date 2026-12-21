@@ -6,6 +6,7 @@ import {
 } from "@/lib/calculator-options";
 import { guard } from "@/lib/request-guard";
 import { emailFormula, toursSearchUrl } from "@/lib/airtable-match";
+import { alertStaff } from "@/lib/alert";
 
 const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
@@ -140,6 +141,12 @@ export async function POST(req: NextRequest) {
     if (!res.ok) {
       const err = await res.text();
       console.error("Airtable Tours write error:", err);
+      alertStaff({
+        title: "A couple's Vision Builder answers were not saved to Airtable",
+        action: "The couple finished the builder, but their answers did not reach the Tours table. Add them by hand from the new submission email, or contact the couple.",
+        details: { Couple: state.couple_names, Email: state.email, Error: err.slice(0, 500) },
+        key: state.email,
+      });
       return NextResponse.json({ ok: false, error: "Airtable write failed" }, { status: 502 });
     }
 
@@ -147,6 +154,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, id: data.id, updated: Boolean(existing) });
   } catch (err) {
     console.error("Submit error:", err);
-    return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });
+    alertStaff({
+      title: "A Vision Builder submission failed",
+      action: "A couple's answers may not have been saved to Airtable. Check the Tours table and the new submission emails.",
+      details: { Error: String(err).slice(0, 500) },
+    });
+    return NextResponse.json({ ok: false, error: "Submit failed" }, { status: 500 });
   }
 }

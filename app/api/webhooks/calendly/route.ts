@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
 import { emailFormula, toursSearchUrl } from "@/lib/airtable-match";
+import { alertStaff } from "@/lib/alert";
 
 const AIRTABLE_API_KEY   = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID   = process.env.AIRTABLE_BASE_ID!;
@@ -71,6 +72,12 @@ async function createTourRecord(name: string, email: string, fields: Record<stri
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error(`Calendly webhook: could not create Tours row for ${email}:`, body);
+    alertStaff({
+      title: "A Calendly tour booking was not added to Airtable",
+      action: "A couple booked a tour, but no Tours row was made, so there is no prep and the display will not turn on. Add the tour in Airtable by hand.",
+      details: { Couple: name, Email: email, Tour: String(fields["Tour Date"] ?? "") + " " + String(fields["Tour Time"] ?? ""), Error: body.slice(0, 300) },
+      key: email,
+    });
     return null;
   }
   const data = await res.json();
@@ -89,6 +96,12 @@ async function patchRecord(recordId: string, fields: Record<string, unknown>): P
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error(`Calendly webhook: Tours update failed for ${recordId}:`, body);
+    alertStaff({
+      title: "A Calendly tour change was not saved to Airtable",
+      action: "A tour was booked, moved or cancelled in Calendly, but the Tours row did not update. Check the tour time and status in Airtable.",
+      details: { "Airtable record": recordId, Change: JSON.stringify(fields), Error: body.slice(0, 300) },
+      key: recordId,
+    });
   }
   return res.ok;
 }
@@ -192,6 +205,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: Boolean(createdId), matched: false, created: createdId });
   } catch (err) {
     console.error("Calendly webhook error:", err);
+    alertStaff({
+      title: "A Calendly booking could not be processed",
+      action: "A tour booking or cancellation from Calendly may be missing from Airtable. Compare Calendly's upcoming tours with the Tours table.",
+      details: { Error: String(err).slice(0, 300) },
+    });
     return NextResponse.json({ ok: false, error: "Webhook failed" }, { status: 500 });
   }
 }

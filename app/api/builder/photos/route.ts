@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { BuilderState } from "@/lib/builder-state";
 import { SIGNATURE_DRINKS, AISLE_FLOWERS, ARCHES, labelFor } from "@/lib/calculator-options";
+import { alertStaff } from "@/lib/alert";
 
 const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
@@ -646,6 +647,11 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     console.error("Photo fetch error:", err);
+    alertStaff({
+      title: "A couple's vision board loaded without photos",
+      action: "The photo library could not be read, so the board showed no venue photos. If this repeats, check that Airtable is reachable.",
+      details: { Error: String(err).slice(0, 300) },
+    });
     return NextResponse.json({ photos: [], spacePhotos: [], stylePhotos: [], barSigns: [] });
   }
 }

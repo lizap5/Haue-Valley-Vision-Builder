@@ -4,6 +4,7 @@ import {
   isAdminAuthorized, unauthorizedReason,
 } from "@/lib/image-tagging";
 import { importNewDriveFiles, driveImportConfigured, ImportResult } from "@/lib/drive-import";
+import { alertStaff } from "@/lib/alert";
 
 export const maxDuration = 60;
 
@@ -110,6 +111,11 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     console.error("backfill-previews error:", err);
+    alertStaff({
+      title: "The weekly photo preview job failed",
+      action: "New photos in the library may be missing previews, so they will not show on vision boards. Let Empower Your AI know.",
+      details: { Error: String(err).slice(0, 300) },
+    });
     return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });
   }
 }
