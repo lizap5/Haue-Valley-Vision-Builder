@@ -104,11 +104,15 @@ function MoodBoard({
   stylePhotos,
   linenColors,
   accentMetal,
+  ceremonyPreview,
 }: {
   spacePhotos: ScoredPhoto[];
   stylePhotos: ScoredPhoto[];
   linenColors: string[];
   accentMetal?: string;
+  // "See your day here" test: the Ceremony photo with the couple's arch and
+  // aisle flowers added. Shown in that one tile, labeled as an illustration.
+  ceremonyPreview?: string | null;
 }) {
   const metal = accentMetal ? METAL_STYLES[accentMetal] : null;
   const swatches = linenColors
@@ -143,7 +147,19 @@ function MoodBoard({
     <div className="mb-12">
       {/* Row 1: the three Haue Valley spaces */}
       <div className="grid grid-cols-3 gap-3 mb-3">
-        <Cell photo={ceremony} label="Ceremony" />
+        {ceremonyPreview ? (
+          <div>
+            <div className="relative aspect-square overflow-hidden bg-hv-linen">
+              <img src={ceremonyPreview} alt="Your ceremony picks, imagined in the space" className="w-full h-full object-cover" />
+              <span className="absolute left-2 bottom-2 bg-white/85 font-sans text-[8px] tracking-[0.2em] uppercase text-hv-charcoal px-2 py-1">
+                Illustration
+              </span>
+            </div>
+            <p className="font-sans text-[9px] tracking-[0.2em] uppercase text-hv-sage mt-2 opacity-70">Ceremony · your picks, imagined</p>
+          </div>
+        ) : (
+          <Cell photo={ceremony} label="Ceremony" />
+        )}
         {/* The reception slots go empty when the library holds no photo in the
             couple's linen colours, so render nothing rather than a "coming
             soon" card. A tile that is not there reads as a shorter board; a
@@ -250,6 +266,7 @@ export default function ResultPage() {
   const [localState, setLocalState] = useState<BuilderState>({});
   const [error, setError] = useState(false);
   const [emailStatus, setEmailStatus] = useState<"sending" | "sent" | "failed">("sending");
+  const [ceremonyPreview, setCeremonyPreview] = useState<string | null>(null);
 
   function sendVisionEmail(s: BuilderState, visionData: ResultContent) {
     setEmailStatus("sending");
@@ -305,6 +322,20 @@ export default function ResultPage() {
           stylePhotos: photoResp.stylePhotos ?? [],
           barSigns: photoResp.barSigns ?? [],
         });
+        // "See your day here" test. The server only answers on test
+        // deployments, so on the live site this does nothing and the board
+        // keeps its real Ceremony photo.
+        const ceremonyPhoto = (photoResp.spacePhotos ?? []).find((p: ScoredPhoto) => p.space === "Ceremony");
+        if (ceremonyPhoto?.url) {
+          fetch("/api/builder/see-your-day", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ state: s, baseUrl: ceremonyPhoto.url }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => { if (d?.ok && d.url) setCeremonyPreview(d.url); })
+            .catch(() => {});
+        }
         // Send vision email once content is ready, tracking status so the
         // couple can see whether it actually went out.
         if (s.email) sendVisionEmail(s, visionData);
@@ -435,6 +466,7 @@ export default function ResultPage() {
             }
             linenColors={localState.linen_colors ?? []}
             accentMetal={localState.accent_metal}
+            ceremonyPreview={ceremonyPreview}
           />
 
           {/* Vision text */}

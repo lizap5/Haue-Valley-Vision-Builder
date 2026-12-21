@@ -227,3 +227,21 @@ which Kristin wants on boards, count as photos. A photo that
 fails to tag gets a "failed once" note, then a "could not be tagged" note on
 the second failure, which stops retries. Clearing a note puts the photo back
 in the queue. Set-aside photos and repeated failures send a staff alert.
+
+## Tour brief, weekly digest and "See your day here"
+
+- `/api/admin/tour-brief` runs daily at 11:00 UTC (early morning in Missouri)
+  and emails a brief for each Scheduled tour that day: the couple's answers
+  plus three AI talking points and two questions. Recipients: TOUR_BRIEF_EMAIL,
+  else STAFF_NOTIFY_EMAIL, else the staff inbox. `dry=1` previews the HTML;
+  `date=tomorrow` builds tomorrow's. A tour booked after the run is not in it.
+- `/api/admin/weekly-digest` runs Mondays at 13:00 UTC: tours this week, new
+  bookings, warm couples worth a nudge, tours held, drafts waiting, new
+  submissions. Recipients: DIGEST_EMAIL, else STAFF_NOTIFY_EMAIL, else the
+  staff inbox. `dry=1` previews.
+- Both need RESEND_API_KEY to send. Neither writes to a couple.
+- `/api/builder/see-your-day` is a test: it edits the board's Ceremony photo
+  to add the couple's arch and aisle flowers, shown in that one tile labeled
+  "Illustration". It answers only on preview deployments or where
+  SEE_YOUR_DAY=1 is set, so the live site is unaffected. Model defaults to
+  gpt-image-2.5-sunburst (SEE_YOUR_DAY_MODEL overrides).

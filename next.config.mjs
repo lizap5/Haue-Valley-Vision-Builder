@@ -1,5 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The "See your day here" test reads the arch and aisle tile images from
+  // disk, so they have to travel with that route's serverless bundle.
+  outputFileTracingIncludes: {
+    "/api/builder/see-your-day": ["./public/images/arch/**/*", "./public/images/aisle/**/*"],
+  },
   async headers() {
     return [
       {
