@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { HAUE_VALLEY_VOICE_GUIDE, stripDashes } from "@/lib/haue-valley-voice";
-import { emailFormula, nameFormula, toursSearchUrl } from "@/lib/airtable-match";
+import { emailFormula, formulaString, toursSearchUrl } from "@/lib/airtable-match";
 
 const AIRTABLE_API_KEY        = process.env.AIRTABLE_API_KEY!;
 const AIRTABLE_BASE_ID        = process.env.AIRTABLE_BASE_ID!;
@@ -60,6 +60,8 @@ interface OtterNativePayload {
     abstract_summary?: string;
     transcript?: string;
     calendar_guests?: Array<{ email: string; name?: string }>;
+    start_time?: string;
+    created_at?: string;
   };
 }
 
@@ -73,6 +75,10 @@ interface ZapierFlatPayload {
   guest_name?: string;
   couple_names?: string;
   email?: string;
+  // When the recording started, if the Zap passes it. Without it the time
+  // the recording arrives is used instead.
+  start_time?: string;
+  recorded_at?: string;
 }
 
 // Everything downstream uses this normalized shape
@@ -83,6 +89,7 @@ interface NormalizedTour {
   summary: string;
   transcript: string;
   guests: Array<{ email: string; name?: string }>;
+  startedAt: string;
 }
 
 function normalizePayload(body: OtterNativePayload & ZapierFlatPayload): NormalizedTour {
@@ -98,6 +105,7 @@ function normalizePayload(body: OtterNativePayload & ZapierFlatPayload): Normali
       summary:    d.abstract_summary ?? "",
       transcript: d.transcript ?? "",
       guests,
+      startedAt:  d.start_time ?? d.created_at ?? "",
     };
   }
 
@@ -113,6 +121,7 @@ function normalizePayload(body: OtterNativePayload & ZapierFlatPayload): Normali
     summary:    body.summary ?? "",
     transcript: body.transcript ?? "",
     guests,
+    startedAt:  body.start_time ?? body.recorded_at ?? "",
   };
 }
 
@@ -133,12 +142,56 @@ async function findToursByEmail(email: string): Promise<ToursRecord | null> {
   return data.records?.[0] ?? null;
 }
 
-async function findToursByName(name: string): Promise<ToursRecord | null> {
-  const url = toursSearchUrl(AIRTABLE_BASE_ID, TOURS_TABLE_ID, nameFormula(name));
+// Scheduled tours around the time of the recording. A tour is about an hour
+// and Otter finishes processing shortly after, so the window looks back four
+// hours and ahead one, which also covers a recording started a little early.
+async function findToursNear(when: Date): Promise<ToursRecord[]> {
+  const from = new Date(when.getTime() - 4 * 60 * 60 * 1000).toISOString();
+  const to   = new Date(when.getTime() + 60 * 60 * 1000).toISOString();
+  const formula = `AND({Tour Status} = "Scheduled", IS_AFTER({Tour ISO DateTime}, "${from}"), IS_BEFORE({Tour ISO DateTime}, "${to}"))`;
+  const url =
+    `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}` +
+    `?filterByFormula=${encodeURIComponent(formula)}&maxRecords=10` +
+    `&sort[0][field]=${encodeURIComponent("Tour ISO DateTime")}&sort[0][direction]=asc`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` } });
-  if (!res.ok) return null;
+  if (!res.ok) return [];
   const data = await res.json();
-  return data.records?.[0] ?? null;
+  return data.records ?? [];
+}
+
+// Each recording gets a short reference, written into its draft's reviewer
+// notes. Zapier retries a delivery it thinks failed, and every retry used to
+// rewrite the notes and add another draft; now a reference already on a
+// draft means the recording was handled.
+function recordingRef(url: string, transcript: string): string {
+  const basis = url || transcript;
+  return "otter-" + createHash("sha256").update(basis).digest("hex").slice(0, 12);
+}
+
+async function alreadyHandled(ref: string): Promise<boolean> {
+  if (!EMAIL_DRAFTS_TABLE_ID) return false;
+  const formula = `FIND(${formulaString(ref)}, {Reviewer Notes}) > 0`;
+  const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${EMAIL_DRAFTS_TABLE_ID}?filterByFormula=${encodeURIComponent(formula)}&maxRecords=1`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` } });
+  if (!res.ok) return false;
+  const data = await res.json();
+  return (data.records ?? []).length > 0;
+}
+
+// Picks one tour from several that share a time slot, using the names heard
+// on the recording. Only ever chooses among tours at that time, never across
+// the whole table, so a common first name cannot land on another couple.
+function pickByName(candidates: ToursRecord[], spoken: string): ToursRecord | null {
+  const names = spoken
+    .toLowerCase()
+    .split(/[^a-z']+/)
+    .filter((w) => w.length >= 3 && w !== "and" && w !== "the");
+  if (!names.length) return null;
+  const hits = candidates.filter((r) => {
+    const words = String(r.fields["Couple Names"] ?? "").toLowerCase().split(/[^a-z']+/);
+    return names.some((n) => words.includes(n));
+  });
+  return hits.length === 1 ? hits[0] : null;
 }
 
 async function updateToursRecord(recordId: string, fields: Record<string, unknown>): Promise<void> {
@@ -186,6 +239,7 @@ async function createEmailDraft(fields: Record<string, unknown>): Promise<void> 
 // ---------------------------------------------------------------------------
 
 interface TourInsights {
+  is_venue_tour: boolean;
   summary: string;
   couple_names_mentioned: string;
   email_mentioned: string;
@@ -209,6 +263,7 @@ Transcript:
 ${transcript}
 
 Extract the following as a JSON object with exactly these keys:
+- is_venue_tour: true if this is a couple (or their family) touring Haue Valley as a possible wedding venue; false for anything else, such as a staff meeting, a vendor call, or a planning call with a couple who already booked
 - summary: 2-3 sentence plain-English summary of how the tour went and where the couple landed
 - couple_names_mentioned: names as spoken in the conversation (empty string if unclear)
 - email_mentioned: any email address spoken aloud during the tour (empty string if none)
@@ -223,14 +278,66 @@ Extract the following as a JSON object with exactly these keys:
 
 Return only valid JSON. No markdown, no explanation.`;
 
-  const message = await client.messages.create({
-    model: "claude-haiku-4-5-20251001",
-    max_tokens: 800,
-    messages: [{ role: "user", content: prompt }],
+  // The model is asked for bare JSON but sometimes wraps it in a code fence
+  // or adds a line of text. A plain JSON.parse threw on that, the request
+  // failed, and the whole tour was lost. Read the object out of whatever comes
+  // back, ask once more if that fails, and as a last resort keep Otter's own
+  // summary so the team still gets the tour.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const message = await client.messages.create({
+        model: "claude-haiku-4-5-20251001",
+        max_tokens: 800,
+        messages: [{ role: "user", content: prompt }],
+      });
+      const raw = (message.content[0] as { type: string; text: string }).text;
+      const parsed = parseJsonObject(raw);
+      if (parsed) return withDefaults(parsed);
+      console.error(`Otter webhook: transcript analysis was not valid JSON (attempt ${attempt + 1})`);
+    } catch (err) {
+      console.error(`Otter webhook: transcript analysis failed (attempt ${attempt + 1}):`, err);
+    }
+  }
+  return withDefaults({
+    summary: summary || "The automatic tour summary failed. Please read the Otter transcript.",
   });
+}
 
-  const raw = (message.content[0] as { type: string; text: string }).text.trim();
-  return JSON.parse(raw) as TourInsights;
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    const value = JSON.parse(text.slice(start, end + 1));
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const SENTIMENTS = ["very_positive", "positive", "neutral", "uncertain", "negative"] as const;
+
+function withDefaults(v: Record<string, unknown>): TourInsights {
+  const str = (k: string) => (typeof v[k] === "string" ? (v[k] as string) : v[k] == null ? "" : String(v[k]));
+  const sentiment = str("overall_sentiment");
+  return {
+    // Unknown counts as a tour, so a tour is never dropped by mistake.
+    is_venue_tour:           v.is_venue_tour !== false,
+    summary:                 str("summary"),
+    couple_names_mentioned:  str("couple_names_mentioned"),
+    email_mentioned:         str("email_mentioned"),
+    guest_count_confirmed:   str("guest_count_confirmed"),
+    budget_confirmed:        str("budget_confirmed"),
+    spaces_liked:            str("spaces_liked"),
+    spaces_concerned:        str("spaces_concerned"),
+    all_inclusive_discussed: v.all_inclusive_discussed === true,
+    key_questions:           str("key_questions"),
+    next_steps:              str("next_steps"),
+    overall_sentiment:       (SENTIMENTS as readonly string[]).includes(sentiment)
+      ? (sentiment as TourInsights["overall_sentiment"])
+      : "neutral",
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -378,34 +485,57 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Empty transcript" }, { status: 400 });
   }
 
-  try {
-    // Analyze transcript
-    const insights = await analyzeTranscript(
-      transcript,
-      data.title,
-      data.summary
-    );
+  const ref = recordingRef(data.url, transcript);
 
-    // Find matching Tours record (full record, not just ID)
+  try {
+    // A retry of a recording already handled changes nothing.
+    if (await alreadyHandled(ref)) {
+      return NextResponse.json({ ok: true, duplicate: true, ref });
+    }
+
+    const insights = await analyzeTranscript(transcript, data.title, data.summary);
+
+    // Staff meetings, vendor calls and the like are left alone, so they can
+    // never write over a couple's tour notes or produce a draft.
+    if (!insights.is_venue_tour) {
+      console.log(`Otter webhook: "${data.title}" is not a venue tour; skipped`);
+      return NextResponse.json({ ok: true, skipped: "not a venue tour", ref });
+    }
+
+    // ── Which tour is this? ───────────────────────────────────────────────
+    // 1. An email on the recording's calendar invite, or spoken aloud.
+    // 2. The scheduled tour at the time of the recording. When two tours
+    //    share the slot, the names heard on the recording decide, and only
+    //    between those two.
+    // The old last resort, a first-name search across every tour ever, is
+    // gone: "Ann" matched "Hannah", and any name matched last year's couples.
     let tourRecord: ToursRecord | null = null;
+    let matchedBy = "";
 
     for (const guest of data.guests) {
       if (guest.email) {
         tourRecord = await findToursByEmail(guest.email);
-        if (tourRecord) break;
+        if (tourRecord) { matchedBy = "invite email"; break; }
+      }
+    }
+    if (!tourRecord && insights.email_mentioned) {
+      tourRecord = await findToursByEmail(insights.email_mentioned);
+      if (tourRecord) matchedBy = "email heard on the tour";
+    }
+    if (!tourRecord) {
+      const started = data.startedAt ? new Date(data.startedAt) : new Date();
+      const when = isNaN(started.getTime()) ? new Date() : started;
+      const nearby = await findToursNear(when);
+      if (nearby.length === 1) {
+        tourRecord = nearby[0];
+        matchedBy = "tour time";
+      } else if (nearby.length > 1) {
+        tourRecord = pickByName(nearby, insights.couple_names_mentioned);
+        if (tourRecord) matchedBy = "tour time and names";
       }
     }
 
-    if (!tourRecord && insights.email_mentioned) {
-      tourRecord = await findToursByEmail(insights.email_mentioned);
-    }
-
-    if (!tourRecord && insights.couple_names_mentioned) {
-      const firstName = insights.couple_names_mentioned.split(/[&,]/)[0].trim();
-      if (firstName) tourRecord = await findToursByName(firstName);
-    }
-
-    // Update Tours record with tour insights
+    // ── Tour notes ────────────────────────────────────────────────────────
     const tourFields: Record<string, unknown> = {
       "Tour Status":             "Toured",
       "Tour Notes":              insights.summary,
@@ -426,40 +556,59 @@ export async function POST(req: NextRequest) {
 
     if (tourRecord) {
       await updateToursRecord(tourRecord.id, cleanTourFields);
-      console.log(`Otter webhook: updated Tours record ${tourRecord.id}`);
+      console.log(`Otter webhook: updated Tours record ${tourRecord.id} (matched by ${matchedBy})`);
     } else {
-      console.warn(`Otter webhook: no Tours record found for conversation ${data.id}`);
+      console.warn(`Otter webhook: no tour matched recording ${ref}; saving it for staff to match`);
     }
 
-    // Generate follow-up email draft and write to Email Drafts table
-    if (tourRecord && EMAIL_DRAFTS_TABLE_ID) {
-      const draft = await generateFollowUpDraft(insights, tourRecord);
-      const coupleEmail = (tourRecord.fields["Email"] as string) || insights.email_mentioned || "";
-      const coupleNames = (tourRecord.fields["Couple Names"] as string) || insights.couple_names_mentioned || "";
+    // ── Follow-up draft ───────────────────────────────────────────────────
+    // Always a draft for staff to review, never sent. An unmatched tour is
+    // no longer thrown away: its draft is marked "Needs Matching" and carries
+    // the tour notes, so nothing from the recording is lost.
+    if (EMAIL_DRAFTS_TABLE_ID) {
+      const record = tourRecord ?? { id: "", fields: {} };
+      const draft = await generateFollowUpDraft(insights, record);
+      const coupleEmail = (record.fields["Email"] as string) || insights.email_mentioned || "";
+      const coupleNames = (record.fields["Couple Names"] as string) || insights.couple_names_mentioned || "";
+
+      const notesForStaff = tourRecord
+        ? draft.reviewer_notes
+        : [
+            "NO TOUR MATCHED. Find this couple in Tours, add their email and tour notes, then review this draft.",
+            `Tour summary: ${insights.summary}`,
+            insights.spaces_liked     && `Spaces liked: ${insights.spaces_liked}`,
+            insights.spaces_concerned && `Concerns: ${insights.spaces_concerned}`,
+            insights.key_questions    && `Questions: ${insights.key_questions}`,
+            insights.next_steps       && `Next steps: ${insights.next_steps}`,
+            data.url                  && `Transcript: ${data.url}`,
+          ].filter((x): x is string => typeof x === "string" && x.length > 0).join("\n") +
+          `\n\n${draft.reviewer_notes}`;
 
       await createEmailDraft({
         "Couple Names":    coupleNames,
         "To Email":        coupleEmail,
         "Subject":         draft.subject,
         "Email Body":      draft.body,
-        "Tour Record ID":  tourRecord.id,
-        "Status":          "Draft",
-        "Reviewer Notes":  draft.reviewer_notes,
+        "Tour Record ID":  tourRecord?.id ?? "",
+        "Status":          tourRecord ? "Draft" : "Needs Matching",
+        "Reviewer Notes":  `${notesForStaff}\n\nRecording ref: ${ref}`,
         "Created":         new Date().toISOString().split("T")[0],
       });
 
-      console.log(`Otter webhook: created email draft for ${coupleNames}`);
+      console.log(`Otter webhook: created ${tourRecord ? "" : "unmatched "}email draft for ${coupleNames || "unknown couple"}`);
     }
 
     return NextResponse.json({
       ok: true,
       matched: !!tourRecord,
+      matchedBy: matchedBy || null,
       recordId: tourRecord?.id ?? null,
       sentiment: insights.overall_sentiment,
-      draftCreated: !!tourRecord && !!EMAIL_DRAFTS_TABLE_ID,
+      draftCreated: !!EMAIL_DRAFTS_TABLE_ID,
+      ref,
     });
   } catch (err) {
     console.error("Otter webhook processing error:", err);
-    return NextResponse.json({ ok: false, error: String(err) }, { status: 500 });
+    return NextResponse.json({ ok: false, error: "Webhook failed" }, { status: 500 });
   }
 }
