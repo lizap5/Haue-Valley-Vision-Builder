@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { BuilderState } from "@/lib/builder-state";
 import { VIBES, CEREMONY_LOCATIONS, SIGNATURE_DRINKS } from "@/lib/calculator-options";
+import { getCurrentTour } from "@/lib/current-tour";
 
-const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
-const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
-const TOURS_TABLE_ID   = process.env.AIRTABLE_TOURS_TABLE_ID!;
 
 // Generic "label as stored in Airtable" -> "builder value" reverse lookup,
 // built straight from the same option lists the builder and photo scorer
@@ -31,6 +29,7 @@ const PHOTO_STYLE_REVERSE: Record<string, string> = {
 };
 
 export interface DisplayData {
+  tourId: string;
   coupleNames: string;
   weddingDate: string;
   visionCopy: string;
@@ -49,39 +48,13 @@ export interface DisplayData {
 const DEFAULT_COLORS = { bg: "#F2EDE4", text: "#3D3228", accent: "#B8A89A" };
 
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const coupleParam = searchParams.get("couple");
-  const dateParam   = searchParams.get("date");
-
-  if (!coupleParam && !dateParam) {
-    return NextResponse.json({ error: "Provide couple or date param" }, { status: 400 });
-  }
-
   try {
-    // Build Airtable filter
-    let formula: string;
-    if (coupleParam) {
-      formula = `FIND(LOWER("${coupleParam.toLowerCase()}"), LOWER({Couple Names})) > 0`;
-    } else {
-      formula = `{Wedding Date} = "${dateParam}"`;
-    }
-
-    const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${encodeURIComponent(formula)}&maxRecords=1&sort[0][field]=Submitted At&sort[0][direction]=desc`;
-
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` },
-      next: { revalidate: 60 },
-    });
-
-    if (!res.ok) {
-      return NextResponse.json({ error: "Airtable error" }, { status: 502 });
-    }
-
-    const data = await res.json();
-    const record = data.records?.[0];
+    // Only the tour happening now. Any couple= or date= in the address is
+    // ignored, so the screen cannot be used to look up other couples.
+    const record = await getCurrentTour();
 
     if (!record) {
-      return NextResponse.json({ error: "No record found" }, { status: 404 });
+      return NextResponse.json({ error: "No tour right now" }, { status: 404 });
     }
 
     const f = record.fields;
@@ -120,6 +93,7 @@ export async function GET(req: NextRequest) {
     const topPhotos  = (photosData.photos ?? []).slice(0, 2);
 
     const displayData: DisplayData = {
+      tourId:         record.id,
       coupleNames:    (f["Couple Names"] as string) ?? "",
       weddingDate:    (f["Wedding Date"] as string) ?? "",
       visionCopy:     (f["Vision Copy"]  as string) ?? "",
@@ -133,6 +107,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(displayData);
   } catch (err) {
     console.error("Display route error:", err);
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return NextResponse.json({ error: "Display unavailable" }, { status: 500 });
   }
 }

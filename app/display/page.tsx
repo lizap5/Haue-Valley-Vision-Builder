@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback, Suspense } from "react";
-import { useSearchParams, useRouter } from "next/navigation";
+import { useEffect, useState, useCallback, useRef, Suspense } from "react";
+import { useRouter } from "next/navigation";
 import WelcomeSign from "@/components/signage/WelcomeSign";
 import SeatingChart from "@/components/signage/SeatingChart";
 
 
 
 interface DisplayData {
+  tourId: string;
   coupleNames: string;
   weddingDate: string;
   visionCopy: string;
@@ -156,50 +157,51 @@ function SlideSeating({ data }: { data: DisplayData }) {
 
 function DisplayPageInner() {
   const router        = useRouter();
-  const searchParams  = useSearchParams();
-  const coupleParam   = searchParams.get("couple");
-  const dateParam     = searchParams.get("date");
 
   const [data, setData]               = useState<DisplayData | null>(null);
   const [error, setError]             = useState<string | null>(null);
   const [slideIndex, setSlideIndex]   = useState(0);
   const [transitioning, setTransitioning] = useState(false);
+  const shownTourId = useRef<string | null>(null);
 
+  // The page always shows the tour happening now; the server decides which
+  // one that is, so the address carries no couple name.
   const fetchData = useCallback(async () => {
-    if (!coupleParam && !dateParam) return;
-    const params = new URLSearchParams();
-    if (coupleParam) params.set("couple", coupleParam);
-    if (dateParam)   params.set("date", dateParam);
-
-    const res = await fetch(`/api/display?${params.toString()}`);
+    const res = await fetch("/api/display", { cache: "no-store" });
+    if (res.status === 404) {
+      router.push("/display/standby");
+      return;
+    }
     if (!res.ok) {
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       setError(d.error ?? "Could not load display data");
       return;
     }
-    setData(await res.json());
+    const next: DisplayData = await res.json();
+    if (shownTourId.current !== next.tourId) setSlideIndex(0);
+    shownTourId.current = next.tourId;
+    setData(next);
     setError(null);
-  }, [coupleParam, dateParam]);
+  }, [router]);
 
-  // The activation window that put us here (see /api/display/status) is the
-  // same source of truth for "is this couple's tour still current." Once it
-  // says no — window elapsed, or the tour got marked Toured — send the
-  // screen back to standby so it doesn't sit on one couple's slides forever
-  // and is ready to auto-populate the next couple's tour on its own.
+  // The activation window (see /api/display/status) says whether a tour is
+  // still current. When it ends, or the tour is marked Toured, the screen
+  // goes back to standby. When the next couple's tour starts while this one
+  // is still in its window (back to back), the screen switches to them.
   const checkStillActive = useCallback(async () => {
     try {
       const res = await fetch("/api/display/status", { cache: "no-store" });
       if (!res.ok) return;
       const status = await res.json();
-      const stillCurrent =
-        status.active && (!coupleParam || status.coupleNames === coupleParam);
-      if (!stillCurrent) {
+      if (!status.active) {
         router.push("/display/standby");
+      } else if (shownTourId.current && status.tourId && status.tourId !== shownTourId.current) {
+        fetchData();
       }
     } catch {
       // silent — keep showing the current slide rather than risk a blank screen
     }
-  }, [coupleParam, router]);
+  }, [fetchData, router]);
 
   // Fetch on load and refresh every 60s; same cadence, re-check activation each time
   useEffect(() => {

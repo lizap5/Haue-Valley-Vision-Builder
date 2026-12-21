@@ -1,15 +1,11 @@
 import { NextResponse } from "next/server";
+import { getCurrentTour } from "@/lib/current-tour";
 
-const AIRTABLE_API_KEY = process.env.AIRTABLE_API_KEY!;
-const AIRTABLE_BASE_ID = process.env.AIRTABLE_BASE_ID!;
-const TOURS_TABLE_ID   = process.env.AIRTABLE_TOURS_TABLE_ID!;
 
 // Window: activate display 15 minutes before tour, keep active for 90 minutes after start
-const LEAD_MINUTES  = 15;
-const TRAIL_MINUTES = 90;
-
 export interface DisplayStatus {
   active: boolean;
+  tourId?: string;
   coupleNames?: string;
   tourDate?: string;
   minutesUntilTour?: number;
@@ -17,28 +13,8 @@ export interface DisplayStatus {
 
 export async function GET() {
   try {
-    const now       = new Date();
-    const windowStart = new Date(now.getTime() - TRAIL_MINUTES * 60 * 1000).toISOString();
-    const windowEnd   = new Date(now.getTime() + LEAD_MINUTES  * 60 * 1000).toISOString();
-
-    // Find any tour whose ISO datetime falls within the activation window
-    const formula = encodeURIComponent(
-      `AND(IS_AFTER({Tour ISO DateTime}, "${windowStart}"), IS_BEFORE({Tour ISO DateTime}, "${windowEnd}"), {Tour Status} = "Scheduled")`
-    );
-
-    const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${TOURS_TABLE_ID}?filterByFormula=${formula}&maxRecords=1&sort[0][field]=Tour ISO DateTime&sort[0][direction]=asc`;
-
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` },
-      next: { revalidate: 0 },
-    });
-
-    if (!res.ok) {
-      return NextResponse.json({ active: false });
-    }
-
-    const data = await res.json();
-    const record = data.records?.[0];
+    const now = new Date();
+    const record = await getCurrentTour(now);
 
     if (!record) {
       return NextResponse.json({ active: false });
@@ -54,6 +30,7 @@ export async function GET() {
 
     const status: DisplayStatus = {
       active: true,
+      tourId: record.id,
       coupleNames,
       tourDate,
       minutesUntilTour,

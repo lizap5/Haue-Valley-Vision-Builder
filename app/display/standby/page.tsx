@@ -25,9 +25,10 @@ export default function StandbyPage() {
       setLastChecked(new Date());
       setStatus(data);
 
-      if (data.active && data.coupleNames) {
-        const params = new URLSearchParams({ couple: data.coupleNames });
-        router.push(`/display?${params.toString()}`);
+      // The display page shows whichever tour is current; it needs nothing
+      // in its address.
+      if (data.active) {
+        router.push("/display");
       }
     } catch {
       // silent — keep polling
