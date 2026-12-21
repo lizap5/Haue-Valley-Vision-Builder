@@ -93,7 +93,7 @@ export async function GET(req: NextRequest) {
       try {
         const tags = await tagImage(imageUrlOf(record)!);
 
-        // Graphics with words, screenshots and swatches stay in the library
+        // Graphics with words and screenshots stay in the library
         // but are kept off couples' boards. This is how a style card reading
         // "Organic Minimal" once reached a board.
         if ((tags as Record<string, unknown>).is_venue_photo === false) {
@@ -178,7 +178,7 @@ export async function GET(req: NextRequest) {
       alertStaff({
         title: "The photo tagger set some photos aside",
         action: [
-          hidden.length && `${hidden.length} image(s) look like graphics, screenshots or swatches, so they are hidden from vision boards. If one is a real venue photo, clear its note in the Images table.`,
+          hidden.length && `${hidden.length} image(s) look like text graphics or screenshots, so they are hidden from vision boards. If one is a real venue photo, clear its note in the Images table.`,
           failedForGood.length && `${failedForGood.length} photo(s) could not be tagged after two tries. Check the file in Drive, then clear the note in the Images table to retry.`,
           written.failed && `${written.failed} update(s) could not be saved to Airtable.`,
         ].filter(Boolean).join(" "),

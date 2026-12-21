@@ -374,7 +374,7 @@ export async function POST(req: NextRequest) {
 
     const allRecords = await fetchAllRecords();
 
-    // Images the tagger flagged as graphics, screenshots or swatches stay in
+    // Images the tagger flagged as text graphics or screenshots stay in
     // the library but never reach a couple's board.
     const withUrl = allRecords.filter((r) => getImageUrl(r) && !isHiddenFromBoards(r));
 

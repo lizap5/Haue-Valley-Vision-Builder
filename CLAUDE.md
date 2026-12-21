@@ -219,10 +219,11 @@ specs, so they are close but not colorimetric.
 ## Photo check and tagger notes
 
 The tagger asks whether each image is a real venue photo. Designed graphics
-with words on them, app screenshots and swatches get an "Auto-check: not a
+with words on them and app screenshots get an "Auto-check: not a
 venue photo" note in the Images table's Notes column and are left out of
 couples' boards by `/api/builder/photos`. Signs made to be displayed (bar
-signs, menus, welcome signs, seating charts) count as photos. A photo that
+signs, menus, welcome signs, seating charts) and color or fabric swatches,
+which Kristin wants on boards, count as photos. A photo that
 fails to tag gets a "failed once" note, then a "could not be tagged" note on
 the second failure, which stops retries. Clearing a note puts the photo back
 in the queue. Set-aside photos and repeated failures send a staff alert.
