@@ -27,10 +27,14 @@ async function generate(
       const response = await openai.images.generate({
         // dall-e-3 is not available to newer projects and returns "the model
         // does not exist", which reads like a typo rather than an entitlement.
-        model: "gpt-image-1",
+        // gpt-image-1 was shut down on 2026-10-23; OpenAI's listed replacement
+        // is gpt-image-2.5 (Sunburst or Flare). Flare is the fast everyday
+        // model, which suits previews generated while the couple waits.
+        model: "gpt-image-2.5-flare",
         prompt,
         n: 1,
-        // gpt-image-1 offers a different set of sizes; 1024x1792 is rejected.
+        // GPT Image models offer a different set of sizes from dall-e-3;
+        // 1024x1792 is rejected, 1024x1536 (portrait) is supported.
         size: "1024x1536",
         quality: "medium",
       });
